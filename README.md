@@ -1,4 +1,4 @@
-# Slideshowify 1.1.1
+# Slideshowify 1.0.0
 
 Ken Burns slideshow. Dependency-free core on the Web Animations API (no build step). Supports classic scripts, CommonJS and AMD.
 

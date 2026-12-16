@@ -1,5 +1,5 @@
 /**
- * Slideshowify 1.1.1 - Ken Burns style image slideshow.
+ * Slideshowify 1.0.0 - Ken Burns style image slideshow.
  *
  * Dependency-free core (Web Animations API, no build step). Works as a classic
  * script (window.Slideshowify), CommonJS/AMD module, or via <script type=module>
