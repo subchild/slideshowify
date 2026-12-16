@@ -1,0 +1,144 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Slideshowify regression tests</title>
+<pre id="result">Running…</pre>
+<script src="../js/slideshowify.js"></script>
+<script>
+'use strict';
+const result = document.getElementById('result');
+const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+const url = color => 'data:image/svg+xml,' + encodeURIComponent(
+	'<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><rect width="100%" height="100%" fill="' + color + '"/></svg>');
+const imgs = [url('blue'), url('green')];
+const events = [];
+const names = ['beforeFadeIn', 'afterFadeIn', 'beforeFadeOut', 'afterFadeOut'];
+names.forEach(name => document.body.addEventListener(name, () => events.push(name)));
+function start(options) {
+	return Slideshowify(null, options);
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message);
+}
+async function until(predicate, message) {
+	const limit = performance.now() + 3000;
+	while (!predicate()) {
+		if (performance.now() > limit) throw new Error(message);
+		await frame();
+	}
+}
+function animation(img, property) {
+	return img.getAnimations().find(a => property in a.effect.getKeyframes()[0]);
+}
+
+async function test() {
+	const connection = { saveData: false, effectiveType: '4g' };
+	Object.defineProperty(navigator, 'connection', { value: connection, configurable: true });
+	const decode = Image.prototype.decode;
+	let release, show;
+	const delayed = new Promise(resolve => { release = resolve; });
+	let decoding = false;
+	Image.prototype.decode = async function () {
+		await decode.call(this);
+		if (this.src === imgs[1]) {
+			decoding = true;
+			await delayed;
+		}
+	};
+	try {
+		show = start({ imgs, easing: 'ease-in', fadeInSpeed: 2000, fadeOutSpeed: 3000 });
+		const box = show.container;
+		await until(() => box.firstChild, 'First image missing');
+		const first = box.firstChild;
+		animation(first, 'opacity').finish();
+		await until(() => decoding, 'Next slide was not decoded ahead of time');
+		const pan = animation(first, 'transform');
+		show.pause();
+		await pan.ready;
+		pan.currentTime = pan.effect.getTiming().duration * 0.4;
+		const progress = pan.effect.getComputedTiming().progress;
+		box.style.width = '333px';
+		box.style.height = '555px';
+		await until(() => first.style.height === '555px', 'Resize was ignored');
+		await new Promise(resolve => setTimeout(resolve, 200));
+		assert(pan === animation(first, 'transform'), 'Resize replaced animation');
+		assert(Math.abs(pan.effect.getComputedTiming().progress - progress) < 0.001, 'Resize lost easing progress');
+		show.resume();
+		pan.finish();
+		const end = getComputedStyle(first).transform;
+		await frame();
+		await frame();
+		assert(events.join() === 'beforeFadeIn,afterFadeIn', 'Fade started before decode');
+		assert(first.isConnected && getComputedStyle(first).opacity === '1', 'Slow decode left a gap');
+		release();
+		await until(() => box.childElementCount === 2, 'Crossfade missing');
+		show.pause();
+		const second = box.lastChild;
+		const fade = animation(second, 'opacity');
+		await fade.ready;
+		assert(fade.effect.getTiming().duration === 3000, 'Unexpected crossfade duration');
+		fade.currentTime = 1500;
+		assert(getComputedStyle(second).opacity === '0.5' && getComputedStyle(first).opacity === '1', 'Background visible during blend');
+		show.resume();
+		await frame();
+		assert(getComputedStyle(first).transform === end && pan.playState === 'finished', 'Pan restarted');
+		fade.finish();
+		await until(() => !first.isConnected, 'Old slide retained');
+		assert(events.join() === 'beforeFadeIn,afterFadeIn,beforeFadeOut,beforeFadeIn,afterFadeOut,afterFadeIn', 'Incorrect crossfade events');
+		show.destroy();
+
+		events.length = 0;
+		show = start({ imgs: ['data:image/png,invalid', ...imgs], blend: 'toBg', easing: 'bogus', fadeInSpeed: 0, fadeOutSpeed: 2000 });
+		await until(() => events.includes('afterFadeIn'), 'Bad image or easing prevented playback');
+		const img = show.container.firstChild;
+		const motion = animation(img, 'transform');
+		assert(motion.effect.getTiming().easing === 'linear', 'Missing easing fallback');
+		motion.finish();
+		await until(() => animation(img, 'opacity'), 'Missing fade to background');
+		assert(show.container.childElementCount === 1, 'Slides overlapped during toBg');
+		animation(img, 'opacity').finish();
+		await until(() => events.length >= 6, 'Second image missing');
+		assert(events.join() === 'beforeFadeIn,afterFadeIn,beforeFadeOut,afterFadeOut,beforeFadeIn,afterFadeIn', 'Incorrect toBg events');
+		show.destroy();
+		assert(!show.container.isConnected, 'Destroy left a container');
+
+		show = start({ imgs: ['data:image/png,invalid', 'data:image/png,invalid2'] });
+		await until(() => !show.container.isConnected, 'Broken image list did not stop');
+
+		decoding = false;
+		connection.saveData = true;
+		events.length = 0;
+		show = start({ imgs, fadeInSpeed: 0 });
+		await until(() => events.includes('afterFadeIn'), 'Save-Data prevented display');
+		await frame();
+		assert(!decoding, 'Save-Data did not suppress lookahead');
+		animation(show.container.firstChild, 'transform').finish();
+		await until(() => decoding, 'Save-Data prevented loading on demand');
+		show.destroy();
+
+		// A rendering error must clean up the failed slide, never retry as a load error.
+		let errors = 0;
+		const originalError = console.error;
+		const animate = Element.prototype.animate;
+		try {
+			console.error = (message, err) => {
+				if (err && err.message === 'test animation failure') errors++;
+				else originalError(message, err);
+			};
+			Element.prototype.animate = function () { throw new Error('test animation failure'); };
+			show = start({ imgs });
+			await until(() => !show.container.isConnected, 'Failed animation left a container');
+			assert(errors === 1, 'Unexpected animation error count');
+		} finally {
+			Element.prototype.animate = animate;
+			console.error = originalError;
+		}
+	} finally {
+		release();
+		delete navigator.connection;
+		Image.prototype.decode = decode;
+		if (show) show.destroy();
+	}
+}
+test().then(() => { result.textContent = 'PASS'; }, err => { result.textContent = 'FAIL ' + err.stack; });
+</script>

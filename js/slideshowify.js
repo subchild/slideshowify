@@ -1,5 +1,5 @@
 /**
- * Slideshowify 1.1.0 - Ken Burns style image slideshow.
+ * Slideshowify 1.1.1 - Ken Burns style image slideshow.
  *
  * Dependency-free core (Web Animations API, no build step). Works as a classic
  * script (window.Slideshowify), CommonJS/AMD module, or via <script type=module>
@@ -56,6 +56,11 @@
 	function num(v, fallback, min) {
 		v = Number(v);
 		return Number.isFinite(v) && v > min ? v : fallback;
+	}
+
+	function fadeDuration(value, fallback) {
+		const ms = Number(value);
+		return Number.isFinite(ms) ? Math.max(0, ms) : fallback;
 	}
 
 	function reducedMotion() {
@@ -117,16 +122,15 @@
 		cfg.maxPanSpeed = num(cfg.maxPanSpeed, DEFAULTS.maxPanSpeed, 0);
 		cfg.aniSpeedMin = num(cfg.aniSpeedMin, DEFAULTS.aniSpeedMin, 0);
 		cfg.zoom = num(cfg.zoom, DEFAULTS.zoom, 1);
-		cfg.fadeInSpeed = Math.max(0, Number(cfg.fadeInSpeed) || 0);
-		cfg.fadeOutSpeed = Math.max(0, Number(cfg.fadeOutSpeed) || 0);
+		cfg.fadeInSpeed = fadeDuration(cfg.fadeInSpeed, DEFAULTS.fadeInSpeed);
+		cfg.fadeOutSpeed = fadeDuration(cfg.fadeOutSpeed, DEFAULTS.fadeOutSpeed);
 
 		const parent = resolveParent(cfg.parentEl);
 		const abort = new AbortController();
 		const active = [];
 		const savedDisplay = [];
 		let slides = [], container = null;
-		let index = -1, failures = 0, nextPreload = null;
-		let userPaused = false, hiddenPaused = false, offscreen = false, destroyed = false, stopped = false;
+		let userPaused = false, hiddenPaused = false, offscreen = false, destroyed = false;
 		let resizeFrame = 0, resizeTimer = 0, resizeObserver = null, intersectionObserver = null;
 
 		self.elements = sources;
@@ -137,77 +141,69 @@
 			return;
 		}
 
+		// Validate with the same parser used by Element.animate().
+		try { new KeyframeEffect(null, [], { easing: cfg.easing }); }
+		catch (err) {
+			console.warn('Slideshowify: invalid easing, using linear.');
+			cfg.easing = DEFAULTS.easing;
+		}
+
 		function emit(name, slide) {
 			if (typeof cfg[name] === 'function') { try { cfg[name](slide); } catch (err) { console.error(err); } }
 			parent.dispatchEvent(new CustomEvent(name, { detail: slide }));
 		}
 
 		/* --- progress / pause --- */
-		function progressOf(e) {
-			if (e.done) { return 1; }
-			if (!e.pan) { return e.p0; }
-			return Math.min(1, Math.max(0, e.p0 + (e.pan.currentTime || 0) / e.duration));
-		}
-		function isPaused() { return userPaused || hiddenPaused || offscreen; }
 		function syncPlayState(e) {
-			[e.pan, e.fade].forEach(function (a) {
-				if (!a) { return; }
-				try { if (isPaused()) { a.pause(); } else { a.play(); } } catch (err) { /* finished or cancelled */ }
-			});
+			const paused = userPaused || hiddenPaused || offscreen;
+			for (const a of [e.pan, e.fade]) {
+				// play() on a finished animation would restart it during the crossfade.
+				if (!a || a.playState === 'finished') { continue; }
+				if (paused && a.playState === 'running') { a.pause(); }
+				else if (!paused && a.playState === 'paused') { a.play(); }
+			}
 		}
 		function syncAll() { active.forEach(syncPlayState); }
 
-		/* --- layout: reads first, then writes --- */
+		/* --- layout --- */
 		function measure() {
 			const r = container.getBoundingClientRect();
 			return {
-				w: r.width || parent.clientWidth || window.innerWidth,
-				h: r.height || parent.clientHeight || window.innerHeight
+				w: Math.ceil(r.width || parent.clientWidth || window.innerWidth),
+				h: Math.ceil(r.height || parent.clientHeight || window.innerHeight),
+				still: reducedMotion()
 			};
 		}
 
-		function applyGeometry(e, v, still) {
+		function layout(e, v) {
+			if (e.view && e.view.w === v.w && e.view.h === v.h && e.view.still === v.still) { return; }
+			e.view = v;
 			const img = e.img;
-			const natW = img.naturalWidth || e.slide.w || 1, natH = img.naturalHeight || e.slide.h || 1;
-			e.geo = computeGeometry(v.w, v.h, natW, natH, cfg.zoom);
-			img.style.width = e.geo.width + 'px';
-			img.style.height = e.geo.height + 'px';
-			e.still = still;
-			e.duration = still ? cfg.aniSpeedMin : Math.max(cfg.aniSpeedMin, e.geo.margin * 1000 / cfg.maxPanSpeed);
-		}
-
-		function startPan(e, progress) {
-			const remaining = Math.max(e.duration * (1 - progress), 50), token = ++e.token;
-			if (e.pan) { e.pan.cancel(); }
-			e.p0 = progress;
-			const from = transformAt(e.geo, e.dir, progress, e.still);
-			e.img.style.transform = from;
-			e.img.style.willChange = 'transform, opacity';
-			e.pan = e.img.animate([{ transform: from }, { transform: transformAt(e.geo, e.dir, 1, e.still) }],
-				{ duration: remaining, easing: cfg.easing, fill: 'forwards' });
-			syncPlayState(e);
-			e.pan.finished.then(function () {
-				if (token === e.token && !e.done && !destroyed) { onPanEnd(e); }
-			}, function () { /* cancelled by relayout or destroy */ });
-		}
-
-		function layout(e, progress, v, still) {
-			applyGeometry(e, v, still);
-			if (e.done) { // fading out: park at the end for the new size
-				e.token++;
-				if (e.pan) { e.pan.cancel(); e.pan = null; }
-				e.img.style.transform = transformAt(e.geo, e.dir, 1, e.still);
-			} else {
-				startPan(e, progress);
+			const g = computeGeometry(v.w, v.h, img.naturalWidth, img.naturalHeight, cfg.zoom);
+			img.style.width = g.width + 'px';
+			img.style.height = g.height + 'px';
+			const duration = v.still ? cfg.aniSpeedMin : Math.max(cfg.aniSpeedMin, g.margin * 1000 / cfg.maxPanSpeed);
+			const frames = [0, 1].map(function (t) {
+				return { transform: transformAt(g, e.dir, t, v.still) };
+			});
+			if (!e.pan) {
+				e.pan = img.animate(frames, { duration, easing: cfg.easing, fill: 'forwards' });
+				syncPlayState(e);
+				return;
 			}
+			// Keep the full easing curve and the same animation, even while paused.
+			const effect = e.pan.effect;
+			const progress = Math.min(1, e.pan.currentTime / effect.getTiming().duration);
+			effect.setKeyframes(frames);
+			effect.updateTiming({ duration });
+			e.pan.currentTime = progress * duration;
 		}
 
 		function relayoutAll() {
 			resizeFrame = 0;
 			if (destroyed || !active.length) { return; }
-			const v = measure(), still = reducedMotion();           // reads
-			const snap = active.map(function (e) { return [e, progressOf(e)]; });
-			snap.forEach(function (s) { layout(s[0], s[1], v, still); }); // writes
+			const v = measure();
+			active.forEach(function (e) { layout(e, v); });
 		}
 		function onResize() {
 			if (destroyed) { return; }
@@ -218,95 +214,96 @@
 
 		/* --- lifecycle of one image --- */
 		function removeEntry(e) {
-			const i = active.indexOf(e);
-			if (i > -1) { active.splice(i, 1); }
-			e.token++;
-			[e.pan, e.fade].forEach(function (a) { if (a) { try { a.cancel(); } catch (err) { /* noop */ } } });
-			e.pan = e.fade = null;
-			e.img.style.willChange = '';
+			active.splice(active.indexOf(e), 1);
+			if (e.pan) { e.pan.cancel(); }
+			if (e.fade) { e.fade.cancel(); }
 			e.img.remove();
 		}
 
-		function onPanEnd(e) {
-			e.done = true;
-			emit('beforeFadeOut', e.slide);
-			if (e.fade) { e.fade.cancel(); }
-			e.img.style.opacity = '1';
-			e.fade = e.img.animate([{ opacity: 1 }, { opacity: 0 }],
-				{ duration: cfg.fadeOutSpeed, easing: 'linear', fill: 'forwards' });
+		async function fade(e, from, to, duration) {
+			e.img.style.opacity = String(to);
+			e.fade = e.img.animate([{ opacity: from }, { opacity: to }], { duration, fill: 'both' });
 			syncPlayState(e);
-			e.fade.finished.then(function () {
-				if (destroyed) { return; }
-				removeEntry(e);
-				emit('afterFadeOut', e.slide);
-			}, function () { /* cancelled */ });
-			loadNext();
+			await e.fade.finished;
+			e.fade.cancel();
+			e.fade = null;
 		}
 
-		function show(img, slide) {
-			if (destroyed) { return; }
-			const e = { img: img, slide: slide, dir: Math.round(Math.random()), token: 0, done: false, p0: 0, pan: null, fade: null };
-			if (cfg.blend !== 'into') { active.slice().forEach(removeEntry); }
+		function startSlide(img, slide) {
+			const e = { img, slide, dir: Math.round(Math.random()) };
+			const view = measure();
 			img.style.cssText = 'position:absolute;left:0;top:0;max-width:none;max-height:none;margin:0;padding:0;border:0;' +
 				'opacity:0;z-index:0;display:block;transform-origin:50% 50%;backface-visibility:hidden;';
 			container.appendChild(img);
 			active.push(e);
-			layout(e, 0, measure(), reducedMotion());
-
-			emit('beforeFadeIn', slide);
-			e.fade = img.animate([{ opacity: 0 }, { opacity: 1 }],
-				{ duration: cfg.fadeInSpeed, easing: 'linear', fill: 'forwards' });
-			img.style.opacity = '1'; // fallback: the animation overrides it while running
-			syncPlayState(e);
-			e.fade.finished.then(function () {
-				if (destroyed || e.done) { return; }
-				img.style.opacity = '1';
-				e.fade.cancel(); e.fade = null;
-				img.style.zIndex = '1';
-				emit('afterFadeIn', slide);
-			}, function () { /* cancelled */ });
+			layout(e, view);
+			return e;
 		}
 
 		/* --- loading: only the current and the next image --- */
-		function decoded(img) {
-			return typeof img.decode === 'function' ? img.decode() : Promise.resolve();
-		}
-
-		function preloadNext() {
-			if (slides.length < 2 || saveData()) { return; }
-			const i = (index + 1) % slides.length;
-			if (nextPreload && nextPreload.i === i) { return; }
-			const p = new Image();
-			p.decoding = 'async';
-			p.src = slides[i].src;
-			nextPreload = { i: i, img: p }; // only the single next image is held
-		}
-
-		function loadNext() {
-			if (destroyed || stopped) { return; }
-			if (failures >= slides.length) {
-				stopped = true;
-				console.warn('Slideshowify: none of the images could be loaded; stopping.');
-				return;
-			}
-			index = (index + 1) % slides.length;
-			const slide = slides[index];
-			let img;
-			if (nextPreload && nextPreload.i === index) { img = nextPreload.img; nextPreload = null; }
-			else { img = new Image(); img.decoding = 'async'; img.src = slide.src; }
+		async function prepare(slide) {
+			const img = new Image();
+			img.decoding = 'async';
 			img.alt = slide.alt || '';
-			decoded(img).then(function () {
+			img.src = slide.src;
+			try {
+				await img.decode();
+				if (img.naturalWidth) { return { img, slide }; }
+			} catch (err) { /* broken image */ }
+			if (!destroyed) { console.warn('Slideshowify: could not load image, skipping: ' + slide.src); }
+			return null;
+		}
+
+		async function run() {
+			let index = 0, current = null, pending = null, failures = 0;
+			while (!destroyed) {
+				const next = await (pending || prepare(slides[index]));
+				pending = null;
 				if (destroyed) { return; }
-				if (!img.naturalWidth) { throw new Error('empty image'); }
+				index = (index + 1) % slides.length;
+				if (!next) {
+					if (++failures >= slides.length) {
+						console.warn('Slideshowify: none of the images could be loaded; stopping.');
+						if (!current) { self.destroy(); }
+						return;
+					}
+					continue;
+				}
 				failures = 0;
-				show(img, slide);
-				preloadNext();
-			}).catch(function () {
+
+				// Keep the outgoing image in place until its replacement is decoded.
+				if (current) {
+					emit('beforeFadeOut', current.slide);
+					if (destroyed) { return; }
+					if (cfg.blend !== 'into') {
+						await fade(current, 1, 0, cfg.fadeOutSpeed);
+						if (destroyed) { return; }
+						removeEntry(current);
+						emit('afterFadeOut', current.slide);
+						if (destroyed) { return; }
+						current = null;
+					}
+				}
+
+				const incoming = startSlide(next.img, next.slide);
+				emit('beforeFadeIn', incoming.slide);
 				if (destroyed) { return; }
-				failures++;
-				console.warn('Slideshowify: could not load image, skipping: ' + slide.src);
-				loadNext();
-			});
+				// One opacity curve over an opaque image keeps the background out of the blend.
+				const duration = current ? Math.max(cfg.fadeInSpeed, cfg.fadeOutSpeed) : cfg.fadeInSpeed;
+				await fade(incoming, 0, 1, duration);
+				if (destroyed) { return; }
+				if (current) {
+					removeEntry(current);
+					emit('afterFadeOut', current.slide);
+					if (destroyed) { return; }
+				}
+				current = incoming;
+				emit('afterFadeIn', current.slide);
+				if (destroyed) { return; }
+
+				if (slides.length > 1 && !saveData()) { pending = prepare(slides[index]); }
+				await current.pan.finished;
+			}
 		}
 
 		/* --- public API --- */
@@ -321,7 +318,6 @@
 			if (resizeFrame) { window.cancelAnimationFrame(resizeFrame); }
 			window.clearTimeout(resizeTimer);
 			active.slice().forEach(removeEntry);
-			nextPreload = null;
 			if (container) { container.remove(); }
 			sources.forEach(function (el, i) { el.style.display = savedDisplay[i]; registry.delete(el); });
 		};
@@ -374,7 +370,11 @@
 		}
 		hiddenPaused = document.hidden;
 
-		loadNext();
+		run().catch(function (err) {
+			if (destroyed) { return; } // destroy() cancels pending animations
+			self.destroy();
+			console.error('Slideshowify: slideshow stopped.', err);
+		});
 	}
 
 	// Load the image list from a URL (fetch), then start.
