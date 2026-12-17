@@ -3,17 +3,156 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Slideshowify - Vanilla Demo (no jQuery)</title>
+<title>Slideshowify</title>
 <link rel="preconnect" href="https://images.unsplash.com" crossorigin>
 <link rel="preload" as="image" fetchpriority="high" href="https://images.unsplash.com/photo-1469474968028-56623f02e42e?w=1920&q=75&fit=crop&auto=format">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400..700&amp;display=swap">
 <style>
-html, body {background-color: #000; margin: 0; padding: 0; height: 100%; width: 100%;}
+html, body {background:#090a0c; margin:0; height:100%}
+body {font:13px/1.45 "Space Grotesk",system-ui,sans-serif; color:#fafafa}
+aside {
+	--edge:clamp(14px, 3vw, 28px);
+	position:fixed; z-index:2; right:max(var(--edge), env(safe-area-inset-right)); bottom:max(var(--edge), env(safe-area-inset-bottom));
+}
+aside * {box-sizing:border-box}
+[hidden] {display:none !important}
+button, input {color:inherit; background:none; border:0; font:inherit}
+button {display:inline-grid; place-items:center; font-weight:550; cursor:pointer; padding:0; border-radius:10px}
+button:disabled {opacity:.28; cursor:default}
+button:focus-visible, .url-field:focus-within {outline:2px solid #b2dfef; outline-offset:1px}
+button:hover:not(:disabled) {background:#ffffff11}
+svg {width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; pointer-events:none}
+#toggle, #panel, li.lifted {
+	background:rgb(20 23 27 / 49%);
+	-webkit-backdrop-filter:blur(24px);
+	backdrop-filter:blur(24px);
+	box-shadow:0 5px 25px #0003, inset 0 0 0 1px #ffffff2b;
+}
+#panel::-webkit-scrollbar, #panel *::-webkit-scrollbar {width:6px; background:transparent}
+#panel::-webkit-scrollbar-track, #panel *::-webkit-scrollbar-track {background:transparent}
+#panel::-webkit-scrollbar-thumb, #panel *::-webkit-scrollbar-thumb {background:#ffffff44; border-radius:6px}
+#toggle {width:54px; height:54px; border-radius:50%; display:grid}
+#toggle:hover {background:rgb(40 45 51 / 61%)}
+#toggle svg {width:24px; height:24px}
+#toggle[aria-expanded=true] svg:first-child, #toggle[aria-expanded=false] svg:last-child {display:none}
+#panel {
+	position:absolute; bottom:66px; right:0; width:min(382px, 100vw - 2 * var(--edge)); padding:12px; border-radius:22px;
+	max-height:calc(100dvh - 66px - var(--edge) * 2 - env(safe-area-inset-bottom)); overflow:auto;
+	transform-origin:bottom right; scrollbar-color:#ffffff55 transparent; scrollbar-width:thin; color-scheme:dark;
+}
+@media (prefers-reduced-motion:no-preference) {
+	#panel {animation:open .17s ease-out}
+	@keyframes open {from {opacity:0; transform:translateY(8px) scale(.96)}}
+}
+nav {display:flex; gap:4px; padding:4px; background:#0000002b; border-radius:14px}
+nav button {flex:1; height:36px; display:flex; justify-content:center; gap:7px; color:#c1c6cc}
+nav button[aria-pressed=true] {background:#ffffff1c; color:white; box-shadow:inset 0 0 0 1px #ffffff1a, 0 1px 4px #0003}
+#count {font-size:11px; font-variant-numeric:tabular-nums; padding:0 6px; background:#ffffff11; border-radius:10px}
+#importer {padding:16px 4px 4px}
+label {font-size:12px; font-weight:550}
+.entry, .actions {display:flex; margin-top:8px; gap:8px}
+.url-field {display:flex; align-items:center; flex:1; min-width:0; font-size:14px; padding:10px 12px; background:#05080d52; border:1px solid #ffffff30; border-radius:12px}
+#prefix {color:#c1c6cc; cursor:text; font:inherit}
+#url {flex:1; min-width:0; padding:0; outline:none}
+input::placeholder {color:#737983; opacity:1}
+.primary, .actions button {padding:10px 16px}
+.primary {background:rgb(255 255 255 / 60%); color:#101318; box-shadow:inset 0 0 0 1px #ffffff55}
+.primary:hover:not(:disabled) {background:#ffffffbd}
+p {margin:12px 4px 4px; color:#d2d7dd; font-size:12px}
+#status:empty {display:none}
+.actions {justify-content:flex-end}
+#list, #choices {margin:8px 0 0; padding:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; max-height:min(420px, 54dvh)}
+#choices {display:grid; grid-template-columns:repeat(3,1fr); gap:5px; max-height:34dvh}
+#choices button {border-radius:0; position:relative; overflow:hidden; aspect-ratio:1.4}
+#choices img {width:100%; height:100%; object-fit:cover; position:absolute}
+#choices button::after {content:""; position:absolute; bottom:6px; right:6px; width:16px; height:16px; border:1.5px solid white; background:#0000002b; border-radius:50%; box-shadow:0 1px 4px #0004}
+#choices button[aria-pressed=true]::before {content:""; position:absolute; inset:0; border-radius:inherit; border:3px solid #96e4ca; z-index:1}
+#choices [aria-pressed=true]::after {content:"✓"; background:#96e4cad9; border-color:#96e4ca; color:#13201e; line-height:16px}
+li {display:flex; align-items:center; padding:8px 2px; border-radius:12px; user-select:none}
+li[aria-current=true] {background:#ffffff0b}
+li[aria-current=true] small {color:#96e4ca}
+li img {width:62px; height:46px; object-fit:cover; background:#ffffff0d}
+.caption {flex:1; min-width:0; margin:0 10px}
+.caption > * {display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.caption b {font-weight:550}
+small {font-size:11px; color:#ffffffbf}
+li button {width:36px; height:40px; color:#e2e5e9}
+li button[data-action=remove] {color:#ffffff88}
+li button[data-action=remove] svg {width:16px; height:16px}
+li button[data-action=remove]:hover {color:#ffa5a5; background:#fc878712}
+.grip {display:grid; place-items:center; width:30px; height:46px; color:#ffffff99; cursor:grab; touch-action:none}
+.grip svg {width:15px; stroke-width:3}
+#list img {cursor:grab; touch-action:none; -webkit-user-drag:none}
+#list.sorting {cursor:grabbing; overflow-anchor:none}
+#list.sorting * {cursor:grabbing}
+#list .slot {background:#96e4ca0d; outline:1px dashed #96e4ca; outline-offset:-3px}
+.slot > * {visibility:hidden}
+.lifted [data-action=remove] {display:none}
+.lifted {
+	position:fixed; pointer-events:none; z-index:3; transform:translateX(-10px) rotate(-1.5deg);
+	box-shadow:0 10px 22px #0008, 0 0 0 1px #ffffff38;
+}
+@media (prefers-reduced-motion:no-preference) {
+	.sorting li:not(.slot) {transition:transform .16s ease-out}
+}
+@media (max-width:365px) {
+	li img {width:46px; height:40px}
+	.caption {margin:0 6px}
+	li button {width:31px}
+}
 </style>
 <script src="js/slideshowify.js"></script>
+<script src="js/import.js"></script>
 </head>
 <body>
+<aside aria-label="Slideshow controls">
+	<button id="toggle" aria-label="Manage photos" aria-expanded="false" aria-controls="panel" title="Manage photos">
+		<svg viewBox="0 0 24 24" aria-hidden="true">
+			<path d="M3 5h3m4 0h11M3 12h11m4 0h3M3 19h5m4 0h9"/>
+			<circle cx="8" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="19" r="2"/>
+		</svg>
+		<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+	</button>
+	<section id="panel" hidden>
+		<nav aria-label="Photo tools">
+			<button id="add" aria-pressed="true" aria-controls="importer">Add photos</button>
+			<button id="manage" aria-pressed="false" aria-controls="rotation">Rotation <span id="count"></span></button>
+		</nav>
+		<div id="importer">
+			<form id="photos">
+				<label for="url">Page or image URL</label>
+				<div class="entry">
+					<div class="url-field">
+						<label id="prefix" for="url" aria-hidden="true">https://</label>
+						<input id="url" name="url" type="text" inputmode="url" placeholder="unsplash.com" autocapitalize="none" spellcheck="false" required>
+					</div>
+					<button type="submit" class="primary">Add</button>
+				</div>
+			</form>
+			<p id="status" role="status"></p>
+			<div id="review" hidden>
+				<div id="choices"></div>
+				<div class="actions"><button id="cancel">Cancel</button><button class="primary" id="confirm"></button></div>
+			</div>
+		</div>
+		<div id="rotation" hidden>
+			<ol id="list" aria-label="Photos in playback order"></ol>
+			<p id="empty" hidden>Your rotation is empty. Add photos to start again.</p>
+		</div>
+	</section>
+	<template id="row">
+		<li>
+			<button class="grip" title="Drag or use ↑ and ↓ to move" aria-keyshortcuts="ArrowUp ArrowDown"><svg viewBox="0 0 16 24" stroke-width="3"><path d="M5 6h0m6 0h0M5 12h0m6 0h0M5 18h0m6 0h0"/></svg></button>
+			<img loading="lazy" decoding="async" alt="" referrerpolicy="no-referrer">
+			<div class="caption"><b></b><small></small></div>
+			<button data-action="remove" title="Remove"><svg viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1.5 15h11L19 6M10 10v7m4-7v7"/></svg></button>
+		</li>
+	</template>
+</aside>
 <script>
-Slideshowify(null, { imgs: [
+setupPhotoImport(Slideshowify(null, { imgs: [
 	'https://images.unsplash.com/photo-1469474968028-56623f02e42e?w=1920&q=75&fit=crop&auto=format',
 	'https://images.unsplash.com/photo-1505142468610-359e7d316be0?w=1920&q=75&fit=crop&auto=format',
 	'https://images.unsplash.com/photo-1501854140801-50d01698950b?w=1920&q=75&fit=crop&auto=format',
@@ -23,7 +162,7 @@ Slideshowify(null, { imgs: [
 	'https://images.unsplash.com/photo-1497250681960-ef046c08a56e?w=1920&q=75&fit=crop&auto=format',
 	'https://images.unsplash.com/photo-1542856391-010fb87dcfed?w=1920&q=75&fit=crop&auto=format',
 	'https://images.unsplash.com/photo-1559666126-84f389727b9a?w=1920&q=75&fit=crop&auto=format'
-] });
+] }));
 </script>
 </body>
 </html>

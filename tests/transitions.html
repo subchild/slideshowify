@@ -116,6 +116,43 @@ async function test() {
 		await until(() => decoding, 'Save-Data prevented loading on demand');
 		show.destroy();
 
+		connection.saveData = false;
+		events.length = 0;
+		show = start({ imgs, fadeInSpeed: 0, fadeOutSpeed: 0 });
+		await until(() => events.includes('afterFadeIn'), 'Initial slide missing');
+		const added = url('orange');
+		const original = show.container.firstChild;
+		const originalPan = animation(original, 'transform');
+		assert(show.addImages([imgs[0], added, { src: added }]) === 1, 'Duplicate was queued');
+		assert(show.addImages([added]) === 0, 'Pending duplicate was queued');
+		assert(originalPan === animation(original, 'transform'), 'Import restarted the pan');
+		for (const expected of [added, imgs[1], imgs[0], added]) {
+			events.length = 0;
+			animation(show.container.firstChild, 'transform').finish();
+			await until(() => events.includes('afterFadeIn'), 'Rotation stalled');
+			assert(show.container.firstChild.src === expected, 'Unexpected rotation after import');
+		}
+		show.destroy();
+		assert(show.addImages([url('purple')]) === 0, 'Destroyed instance accepted images');
+
+		// A new order supersedes a decoded lookahead without restarting the visible slide.
+		events.length = 0;
+		show = start({ imgs: [...imgs, added], fadeInSpeed: 0, fadeOutSpeed: 0 });
+		await until(() => events.includes('afterFadeIn'), 'Edit test did not start');
+		const running = animation(show.container.firstChild, 'transform');
+		assert(show.moveImage(2, 1), 'Cannot reorder');
+		assert(show.getImages()[1].src === added && show.currentIndex() === 0, 'Wrong order after move');
+		assert(!show.moveImage(0, 3) && !show.removeImage(-1), 'Accepted invalid index');
+		assert(animation(show.container.firstChild, 'transform') === running, 'Reorder restarted playback');
+		running.finish();
+		await until(() => show.container.firstChild.src === added, 'Stale lookahead won after reorder');
+		assert(show.removeImage(1), 'Cannot remove playing photo');
+		await until(() => show.container.firstChild.src === imgs[1], 'Removal did not advance');
+		show.removeImage(0);
+		assert(show.currentIndex() === 0, 'Removing earlier photo changed playback');
+		show.removeImage(0);
+		assert(!show.container.isConnected && !show.getImages().length, 'Empty rotation was not cleaned up');
+
 		// A rendering error must clean up the failed slide, never retry as a load error.
 		let errors = 0;
 		const originalError = console.error;

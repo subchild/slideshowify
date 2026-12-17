@@ -128,6 +128,7 @@
 		const parent = resolveParent(cfg.parentEl);
 		const abort = new AbortController();
 		const active = [];
+		let index = 0, playing = null, tail = null, advance = null;
 		const savedDisplay = [];
 		let slides = [], container = null;
 		let userPaused = false, hiddenPaused = false, offscreen = false, destroyed = false;
@@ -255,11 +256,14 @@
 		}
 
 		async function run() {
-			let index = 0, current = null, pending = null, failures = 0;
+			let current = null, pending = null, failures = 0;
 			while (!destroyed) {
-				const next = await (pending || prepare(slides[index]));
+				const candidate = slides[index];
+				const next = await (pending && pending.slide === candidate ? pending.ready : prepare(candidate));
 				pending = null;
 				if (destroyed) { return; }
+				// A remove or reorder may have changed the next slide during decoding.
+				if (candidate !== slides[index]) { continue; }
 				index = (index + 1) % slides.length;
 				if (!next) {
 					if (++failures >= slides.length) {
@@ -285,6 +289,9 @@
 					}
 				}
 
+				if (!slides.includes(candidate)) { continue; }
+				playing = candidate;
+				tail = null;
 				const incoming = startSlide(next.img, next.slide);
 				emit('beforeFadeIn', incoming.slide);
 				if (destroyed) { return; }
@@ -301,17 +308,69 @@
 				emit('afterFadeIn', current.slide);
 				if (destroyed) { return; }
 
-				if (slides.length > 1 && !saveData()) { pending = prepare(slides[index]); }
-				await current.pan.finished;
+				if (!slides.includes(playing)) { continue; }
+				if (slides.length > 1 && !saveData()) {
+					pending = { slide: slides[index], ready: prepare(slides[index]) };
+				}
+				// Removing the visible image advances without seeking its pan to the end.
+				const skipped = new Promise(resolve => { advance = resolve; });
+				await Promise.race([current.pan.finished, skipped]);
+				advance = null;
 			}
 		}
 
 		/* --- public API --- */
+		// The array is the visible order. The cursor follows the playing slide across edits.
+		self.getImages = function () {
+			return slides.map(slide => ({ ...slide }));
+		};
+		self.currentIndex = function () {
+			return destroyed ? -1 : slides.indexOf(playing);
+		};
+		self.addImages = function (list) {
+			if (destroyed || !slides.length) { return 0; }
+			const seen = new Set(slides.map(s => s.src));
+			const added = [];
+			for (const slide of normalise(list)) {
+				if (seen.has(slide.src)) { continue; }
+				seen.add(slide.src);
+				added.push(slide);
+			}
+			if (!added.length) { return 0; }
+			// Multiple imports during the same pan keep their submission order.
+			const anchor = tail || playing || slides[index];
+			const at = slides.indexOf(anchor) + 1;
+			slides = slides.slice(0, at).concat(added, slides.slice(at));
+			if (playing && !tail) { index = at; }
+			tail = added[added.length - 1];
+			return added.length;
+		};
+		function validIndex(i) {
+			return !destroyed && Number.isInteger(i) && i >= 0 && i < slides.length;
+		}
+		self.moveImage = function (from, to) {
+			if (!validIndex(from) || !validIndex(to)) { return false; }
+			slides.splice(to, 0, slides.splice(from, 1)[0]);
+			index = (self.currentIndex() + 1) % slides.length;
+			tail = null;
+			return true;
+		};
+		self.removeImage = function (at) {
+			if (!validIndex(at)) { return false; }
+			const removed = slides.splice(at, 1)[0];
+			tail = null;
+			if (!slides.length) { self.destroy(); return true; }
+			if (at < index) { index--; }
+			index %= slides.length;
+			if (removed === playing && advance) { advance(); }
+			return true;
+		};
 		self.pause = function () { userPaused = true; syncAll(); return self; };
 		self.resume = function () { userPaused = false; syncAll(); return self; };
 		self.destroy = function () {
 			if (destroyed) { return; }
 			destroyed = true;
+			advance = null;
 			abort.abort();
 			if (resizeObserver) { resizeObserver.disconnect(); }
 			if (intersectionObserver) { intersectionObserver.disconnect(); }
